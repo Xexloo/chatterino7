@@ -31,6 +31,6 @@ Write-Output "Deployed $n_deployed libraries";
 
 # ChatterBox bridge
 Copy-Item ..\bridge "$InstallDir\bridge" -Recurse -Force
-npm install --omit=dev --prefix "$InstallDir\bridge"
+Push-Location "$InstallDir\bridge"; npm install --omit=dev; Pop-Location
 if ($LASTEXITCODE -ne 0) { exit 1 }
 Copy-Item (Get-Command node.exe).Source "$InstallDir\bridge\node.exe"
