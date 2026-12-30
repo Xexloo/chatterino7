@@ -172,6 +172,32 @@ void startFeed()
 
 }  // namespace
 
+const TwitchStyle &twitchStyle(bool reload)
+{
+    static TwitchStyle style;
+    static bool loaded = false;
+    if (loaded && !reload)
+    {
+        return style;
+    }
+    loaded = true;
+    style = {};
+    QFile file(configPath());
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return style;
+    }
+    const auto config = QJsonDocument::fromJson(file.readAll()).object();
+    style.color = QColor::fromString(config.value("colorTwitch").toString());
+    const QPixmap icon(config.value("iconTwitch").toString());
+    if (!icon.isNull())
+    {
+        style.icon = Image::fromResourcePixmap(icon.scaled(
+            18, 18, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+    return style;
+}
+
 bool startBridge()
 {
     startFeed();
@@ -285,6 +311,44 @@ ChatterBoxPage::ChatterBoxPage()
         styles.append({"icon" + tag, icon});
     }
 
+    // Twitch keeps its normal look until a color or logo is chosen.
+    auto *twitchColor =
+        new QPushButton(saved.value("colorTwitch").toString("Default"));
+    auto *twitchIcon = new QPushButton(saved.value("iconTwitch").toString());
+    auto *restore = new QPushButton("Restore original");
+    twitchIcon->setToolTip("Logo shown before Twitch names.");
+    QObject::connect(twitchColor, &QPushButton::clicked, this,
+                     [this, twitchColor] {
+                         const auto picked = QColorDialog::getColor(
+                             Qt::white, this);
+                         if (picked.isValid())
+                         {
+                             twitchColor->setText(picked.name());
+                         }
+                     });
+    QObject::connect(twitchIcon, &QPushButton::clicked, this,
+                     [this, twitchIcon] {
+                         const auto file = QFileDialog::getOpenFileName(
+                             this, "Choose a logo", {},
+                             "Images (*.png *.jpg *.jpeg)");
+                         if (!file.isEmpty())
+                         {
+                             twitchIcon->setText(file);
+                         }
+                     });
+    QObject::connect(restore, &QPushButton::clicked, this,
+                     [twitchColor, twitchIcon] {
+                         twitchColor->setText("Default");
+                         twitchIcon->setText("");
+                     });
+    auto *twitchRow = new QHBoxLayout;
+    twitchRow->addWidget(twitchColor);
+    twitchRow->addWidget(twitchIcon, 1);
+    twitchRow->addWidget(restore);
+    form->addRow("Twitch color / logo", twitchRow);
+    styles.append({"colorTwitch", twitchColor});
+    styles.append({"iconTwitch", twitchIcon});
+
     auto *button = new QPushButton("Save and connect");
     auto *status = new QLabel("No /multi needed. "
                               "Add Kick with Ctrl+T.");
@@ -311,6 +375,7 @@ ChatterBoxPage::ChatterBoxPage()
         }
         out.write(QJsonDocument(config).toJson());
         out.close();
+        twitchStyle(true);
         status->setText(startBridge()
                             ? "Bridge started."
                             : "The bridge could not start.");

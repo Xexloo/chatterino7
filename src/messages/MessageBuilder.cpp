@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "messages/MessageBuilder.hpp"
+#include "widgets/settingspages/ChatterBoxPage.hpp"
 
 #include "Application.hpp"
 #include "common/LinkParser.hpp"
@@ -1933,6 +1934,11 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
             builder.emplace<TwitchModerationElement>();
         }
 
+        if (twitchStyle().icon)
+        {
+            builder.emplace<ImageElement>(twitchStyle().icon,
+                                          MessageElementFlag::AlwaysShow);
+        }
         builder.appendTwitchBadges(tags, twitchChannel);
 
         builder.appendChatterinoBadges(userID);
@@ -1940,6 +1946,11 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
         builder.appendBttvBadges(userID);
         builder.appendSeventvBadges(userID);
 
+        if (twitchStyle().color.isValid())
+        {
+            builder.usernameColor_ = twitchStyle().color;
+            builder->usernameColor = twitchStyle().color;
+        }
         builder.appendUsername(tags, args);
 
         TextState textState{.twitchChannel = twitchChannel, .userID = userID};
