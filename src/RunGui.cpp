@@ -18,6 +18,7 @@
 #include "util/SelfCheck.hpp"
 #include "util/UnixSignalHandler.hpp"
 #include "widgets/dialogs/LastRunCrashDialog.hpp"
+#include "widgets/settingspages/ChatterBoxPage.hpp"
 
 #include <QApplication>
 #include <QFile>
@@ -291,6 +292,7 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
 
     Application app(settings, paths, args, modes, updates);
     app.initialize(settings, paths);
+    chatterino::startBridge();
     app.run();
 
     chatterino::NetworkManager::deinit();

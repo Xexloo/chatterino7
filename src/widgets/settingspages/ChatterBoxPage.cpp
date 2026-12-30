@@ -1,6 +1,7 @@
 #include "widgets/settingspages/ChatterBoxPage.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFormLayout>
 #include <QJsonDocument>
@@ -8,17 +9,71 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
+#include <QStandardPaths>
 
 namespace chatterino {
+
+namespace {
+
+QString bridgeDir()
+{
+    return QCoreApplication::applicationDirPath() + "/bridge";
+}
+
+// Kept outside the app folder so it survives new downloads.
+QString configPath()
+{
+    const auto dir = QStandardPaths::writableLocation(
+        QStandardPaths::GenericDataLocation) + "/ChatterBox";
+    QDir().mkpath(dir);
+    return dir + "/config.json";
+}
+
+}  // namespace
+
+bool startBridge()
+{
+    static QProcess *bridge = nullptr;
+    if (bridge == nullptr)
+    {
+        bridge = new QProcess(qApp);
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("CHATTERBOX_CONFIG", configPath());
+        bridge->setProcessEnvironment(env);
+        bridge->setWorkingDirectory(bridgeDir());
+        bridge->setStandardOutputFile(configPath() + ".log");
+        bridge->setStandardErrorFile(configPath() + ".err.log");
+        // 42 means "settings saved on the web page, restart me"
+        QObject::connect(bridge, &QProcess::finished, qApp, [](int code) {
+            if (code == 42)
+            {
+                startBridge();
+            }
+        });
+        QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] {
+            bridge->kill();
+            bridge->waitForFinished(2000);
+        });
+    }
+    if (bridge->state() != QProcess::NotRunning)
+    {
+        bridge->kill();
+        bridge->waitForFinished(2000);
+    }
+    const QString bundled = bridgeDir() + "/node.exe";
+    bridge->start(QFile::exists(bundled) ? bundled : QString("node"),
+                  {"bridge.js"});
+    return bridge->waitForStarted(3000);
+}
 
 ChatterBoxPage::ChatterBoxPage()
 {
     auto *form = new QFormLayout(this);
-    const QString dir = QCoreApplication::applicationDirPath() + "/bridge";
 
     QJsonObject saved;
-    QFile in(dir + "/config.json");
+    QFile in(configPath());
     if (in.open(QIODevice::ReadOnly))
     {
         saved = QJsonDocument::fromJson(in.readAll()).object();
@@ -54,29 +109,17 @@ ChatterBoxPage::ChatterBoxPage()
         {
             config[key] = edit->text().trimmed();
         }
-        QFile out(dir + "/config.json");
+        QFile out(configPath());
         if (!out.open(QIODevice::WriteOnly))
         {
-            status->setText("Could not write to " + dir);
+            status->setText("Could not save your settings.");
             return;
         }
         out.write(QJsonDocument(config).toJson());
         out.close();
-
-        // Owned by the app, so it keeps running when Settings closes.
-        static QProcess *bridge = nullptr;
-        if (bridge == nullptr)
-        {
-            bridge = new QProcess(qApp);
-            bridge->setWorkingDirectory(dir);
-            bridge->setStandardOutputFile(dir + "/bridge.log");
-        }
-        bridge->kill();
-        bridge->waitForFinished(2000);
-        bridge->start("node", {"bridge.js"});
-        status->setText(bridge->waitForStarted(3000)
+        status->setText(startBridge()
                             ? "Bridge started. Type /multi in a Twitch chat."
-                            : "Could not start. Is Node.js installed?");
+                            : "The bridge could not start.");
     });
 }
 
