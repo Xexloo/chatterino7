@@ -9,7 +9,9 @@ const { randomUUID } = require('crypto');
 const WebSocket = require('ws');
 const FILE = process.env.CHATTERBOX_CONFIG || __dirname + '/config.json';
 const FIELDS = {
-  youtube: 'YouTube @handle', tiktok: 'TikTok username (no @)', kick: 'Kick username',
+  youtube: 'YouTube @handle', tiktok: 'TikTok username (no @)', fbPage: 'Facebook Page ID', fbToken: 'Facebook Page access token',
+  igUser: 'Instagram account ID', igToken: 'Instagram access token',
+  kick: 'Kick username',
   kickIds: 'Kick IDs, only if Kick fails: channelId,chatroomId',
   rumble: 'Rumble Live Stream API URL (rumble.com/account/livestream-api)'
 };
@@ -108,6 +110,47 @@ async function kick(slug) {
   } catch (e) { retry('Kick', () => kick(slug), e.message); }
 }
 
+// Official Graph API: your own Page / professional account only.
+function meta(tag, name, fetchComments) {
+  const seen = new Set();
+  let first = true, lastError = '';
+  const tick = async () => {
+    try {
+      for (const c of (await fetchComments()).reverse()) {
+        if (!seen.has(c.id) && !first) push(tag, c.user || 'viewer', c.text || '');
+        seen.add(c.id);
+      }
+      if (first) console.log(name + ' connected');
+      first = false; lastError = '';
+    } catch (e) {
+      if (e.message !== lastError) console.log(name + ':', (lastError = e.message));
+    }
+    setTimeout(tick, 5000);
+  };
+  tick();
+}
+
+async function graph(path, params) {
+  const r = await (await fetch(`https://graph.facebook.com/v26.0/${path}?${new URLSearchParams(params)}`)).json();
+  if (r.error) throw new Error(r.error.message);
+  return r.data || [];
+}
+
+const facebook = page => meta('FB', 'Facebook', async () => {
+  const access_token = cfg.fbToken;
+  const [live] = await graph(`${page}/live_videos`, { broadcast_status: '["LIVE"]', access_token });
+  if (!live) return [];
+  const list = await graph(`${live.id}/comments`,
+    { fields: 'id,from{name},message', order: 'reverse_chronological', limit: 50, access_token });
+  return list.map(c => ({ id: c.id, user: c.from?.name, text: c.message }));
+});
+
+const instagram = user => meta('IG', 'Instagram', async () => {
+  const [live] = await graph(`${user}/live_media`,
+    { fields: 'id,comments{id,username,text}', access_token: cfg.igToken });
+  return (live?.comments?.data || []).map(c => ({ id: c.id, user: c.username, text: c.text }));
+});
+
 function rumble(url) {
   const seen = new Set();
   let first = true;
@@ -143,6 +186,7 @@ http.createServer((req, res) => {
   // Only this computer's own setup page may talk to the bridge from a browser.
   if (!HOSTS.includes(req.headers.host) || (origin && origin !== 'http://' + req.headers.host))
     return res.writeHead(403).end();
+  if (process.env.CHATTERBOX_CONFIG && url.pathname !== '/') return res.writeHead(404).end();
   if (url.pathname === '/setup') return res.writeHead(200, { 'content-type': 'text/html' }).end(page());
   if (url.pathname === '/save' && req.method === 'POST') {
     let body = '';
@@ -160,6 +204,6 @@ http.createServer((req, res) => {
 }).listen(8787, '127.0.0.1', () => {
   console.log('Setup page: http://127.0.0.1:8787/setup');
   if (!process.env.CHATTERBOX_CONFIG && !fs.existsSync(FILE) && process.platform === 'win32') exec('start http://127.0.0.1:8787/setup');
-  for (const [name, run] of Object.entries({ youtube, tiktok, kick, rumble }))
+  for (const [name, run] of Object.entries({ youtube, tiktok, kick, rumble, fbPage: facebook, igUser: instagram }))
     if (cfg[name]) run(cfg[name]);
 });

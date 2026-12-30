@@ -1,6 +1,15 @@
 #include "widgets/settingspages/ChatterBoxPage.hpp"
 
+#include "Application.hpp"
+#include "common/Channel.hpp"
+#include "providers/twitch/TwitchIrcServer.hpp"
+
 #include <QCoreApplication>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTimer>
+#include <QUrl>
 #include <QDir>
 #include <QFile>
 #include <QFormLayout>
@@ -31,10 +40,70 @@ QString configPath()
     return dir + "/config.json";
 }
 
+// Replaces the plugin and /multi: reads the bridge and posts into the channel.
+void startFeed()
+{
+    static QTimer *timer = nullptr;
+    if (timer != nullptr)
+    {
+        return;
+    }
+    timer = new QTimer(qApp);
+    auto *net = new QNetworkAccessManager(qApp);
+    QObject::connect(timer, &QTimer::timeout, qApp, [net] {
+        static qint64 after = -1;
+        static bool busy = false;
+        if (busy)
+        {
+            return;
+        }
+        busy = true;
+        QString url = "http://127.0.0.1:8787/";
+        if (after >= 0)
+        {
+            url += "?after=" + QString::number(after);
+        }
+        QNetworkRequest request{QUrl(url)};
+        request.setTransferTimeout(3000);
+        auto *reply = net->get(request);
+        QObject::connect(reply, &QNetworkReply::finished, qApp, [reply] {
+            busy = false;
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError)
+            {
+                return;
+            }
+            auto lines = QString::fromUtf8(reply->readAll()).split('\n');
+            after = lines.takeFirst().toLongLong();
+
+            QFile file(configPath());
+            if (!file.open(QIODevice::ReadOnly))
+            {
+                return;
+            }
+            const auto name = QJsonDocument::fromJson(file.readAll())
+                                  .object()
+                                  .value("channel")
+                                  .toString();
+            if (name.isEmpty())
+            {
+                return;
+            }
+            auto channel = getApp()->getTwitch()->getChannelOrEmpty(name);
+            for (const auto &line : lines)
+            {
+                channel->addSystemMessage(line);
+            }
+        });
+    });
+    timer->start(1000);
+}
+
 }  // namespace
 
 bool startBridge()
 {
+    startFeed();
     static QProcess *bridge = nullptr;
     if (bridge == nullptr)
     {
@@ -80,15 +149,20 @@ ChatterBoxPage::ChatterBoxPage()
     }
 
     const QList<std::pair<QString, QString>> fields{
+        {"channel", "Show chats in this Twitch channel"},
         {"youtube", "YouTube @handle"},
         {"tiktok", "TikTok username"},
         {"rumble", "Rumble API URL"},
+        {"fbPage", "Facebook Page ID"},
+        {"fbToken", "Facebook Page token"},
+        {"igUser", "Instagram account ID"},
+        {"igToken", "Instagram token"},
     };
     QList<std::pair<QString, QLineEdit *>> edits;
     for (const auto &[key, label] : fields)
     {
         auto *edit = new QLineEdit(saved.value(key).toString());
-        if (key == "rumble")
+        if (key == "rumble" || key.endsWith("Token"))
         {
             edit->setEchoMode(QLineEdit::Password);
         }
@@ -97,7 +171,7 @@ ChatterBoxPage::ChatterBoxPage()
     }
 
     auto *button = new QPushButton("Save and connect");
-    auto *status = new QLabel("Then type /multi in a Twitch chat. "
+    auto *status = new QLabel("No /multi needed. "
                               "Add Kick with Ctrl+T.");
     status->setWordWrap(true);
     form->addRow(button);
@@ -118,7 +192,7 @@ ChatterBoxPage::ChatterBoxPage()
         out.write(QJsonDocument(config).toJson());
         out.close();
         status->setText(startBridge()
-                            ? "Bridge started. Type /multi in a Twitch chat."
+                            ? "Bridge started."
                             : "The bridge could not start.");
     });
 }
