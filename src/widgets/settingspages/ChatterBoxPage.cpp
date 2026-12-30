@@ -2,9 +2,21 @@
 
 #include "Application.hpp"
 #include "common/Channel.hpp"
+#include "controllers/accounts/AccountController.hpp"
+#include "messages/Image.hpp"
+#include "messages/Message.hpp"
+#include "messages/MessageBuilder.hpp"
+#include "messages/MessageElement.hpp"
+#include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 
+#include <QCheckBox>
+#include <QColorDialog>
 #include <QCoreApplication>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QPixmap>
+#include <QRegularExpression>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -38,6 +50,61 @@ QString configPath()
         QStandardPaths::GenericDataLocation) + "/ChatterBox";
     QDir().mkpath(dir);
     return dir + "/config.json";
+}
+
+struct Platform {
+    const char *tag;
+    const char *name;
+    const char *color;
+};
+const Platform PLATFORMS[] = {
+    {"YT", "YouTube", "#ff4e45"},   {"TT", "TikTok", "#25f4ee"},
+    {"RUMBLE", "Rumble", "#85c742"}, {"FB", "Facebook", "#4599ff"},
+    {"IG", "Instagram", "#e1306c"},
+};
+
+void post(Channel &channel, const QString &line, const QJsonObject &config)
+{
+    static const QRegularExpression format(R"(^\[(\w+)\] ([^:]*): (.*)$)");
+    const auto match = format.match(line);
+    if (!match.hasMatch())
+    {
+        channel.addSystemMessage(line);
+        return;
+    }
+    const auto tag = match.captured(1);
+    QColor color("#aaaaaa");
+    for (const auto &p : PLATFORMS)
+    {
+        if (tag == p.tag)
+        {
+            color = QColor(config.value("color" + tag).toString(p.color));
+        }
+    }
+
+    MessageBuilder builder;
+    builder.emplace<TimestampElement>();
+    QPixmap icon(config.value("icon" + tag).toString());
+    if (!icon.isNull())
+    {
+        builder.emplace<ImageElement>(
+            Image::fromResourcePixmap(icon.scaled(
+                18, 18, Qt::KeepAspectRatio, Qt::SmoothTransformation)),
+            MessageElementFlag::AlwaysShow);
+    }
+    else
+    {
+        builder.emplace<TextElement>("[" + tag + "]", MessageElementFlag::Text,
+                                     MessageColor(color),
+                                     FontStyle::ChatMediumBold);
+    }
+    builder.emplace<TextElement>(match.captured(2) + ":",
+                                 MessageElementFlag::Text, MessageColor(color),
+                                 FontStyle::ChatMediumBold);
+    builder.emplace<TextElement>(match.captured(3), MessageElementFlag::Text);
+    builder->messageText = line;
+    builder->searchText = line;
+    channel.addMessage(builder.release(), MessageContext::Original);
 }
 
 // Replaces the plugin and /multi: reads the bridge and posts into the channel.
@@ -81,18 +148,22 @@ void startFeed()
             {
                 return;
             }
-            const auto name = QJsonDocument::fromJson(file.readAll())
-                                  .object()
-                                  .value("channel")
-                                  .toString();
-            if (name.isEmpty())
+            const auto config =
+                QJsonDocument::fromJson(file.readAll()).object();
+            if (!config.value("multichat").toBool(true))
             {
                 return;
+            }
+            auto name = config.value("channel").toString().trimmed();
+            if (name.isEmpty())  // default to your own channel
+            {
+                name = getApp()->getAccounts()->twitch.getCurrent()
+                           ->getUserName();
             }
             auto channel = getApp()->getTwitch()->getChannelOrEmpty(name);
             for (const auto &line : lines)
             {
-                channel->addSystemMessage(line);
+                post(*channel, line, config);
             }
         });
     });
@@ -148,8 +219,12 @@ ChatterBoxPage::ChatterBoxPage()
         saved = QJsonDocument::fromJson(in.readAll()).object();
     }
 
+    auto *enabled = new QCheckBox("Show other platforms in Twitch chat");
+    enabled->setChecked(saved.value("multichat").toBool(true));
+    form->addRow("Multichat", enabled);
+
     const QList<std::pair<QString, QString>> fields{
-        {"channel", "Show chats in this Twitch channel"},
+        {"channel", "Twitch channel (empty = yours)"},
         {"youtube", "YouTube @handle"},
         {"tiktok", "TikTok username"},
         {"rumble", "Rumble API URL"},
@@ -170,6 +245,46 @@ ChatterBoxPage::ChatterBoxPage()
         edits.append({key, edit});
     }
 
+    // Color and icon pickers. The button's text holds the chosen value.
+    QList<std::pair<QString, QPushButton *>> styles;
+    for (const auto &p : PLATFORMS)
+    {
+        const QString tag = p.tag;
+        auto *color = new QPushButton(
+            saved.value("color" + tag).toString(p.color));
+        auto *icon = new QPushButton(saved.value("icon" + tag).toString());
+        auto *clear = new QPushButton("No icon");
+        icon->setToolTip("Icon image. Empty shows a text label.");
+        color->setStyleSheet("color: " + color->text());
+        QObject::connect(color, &QPushButton::clicked, this, [this, color] {
+            const auto picked =
+                QColorDialog::getColor(QColor(color->text()), this);
+            if (picked.isValid())
+            {
+                color->setText(picked.name());
+                color->setStyleSheet("color: " + picked.name());
+            }
+        });
+        QObject::connect(icon, &QPushButton::clicked, this, [this, icon] {
+            const auto file = QFileDialog::getOpenFileName(
+                this, "Choose an icon", {}, "Images (*.png *.jpg *.jpeg)");
+            if (!file.isEmpty())
+            {
+                icon->setText(file);
+            }
+        });
+        QObject::connect(clear, &QPushButton::clicked, this, [icon] {
+            icon->setText("");
+        });
+        auto *row = new QHBoxLayout;
+        row->addWidget(color);
+        row->addWidget(icon, 1);
+        row->addWidget(clear);
+        form->addRow(QString(p.name) + " color / icon", row);
+        styles.append({"color" + tag, color});
+        styles.append({"icon" + tag, icon});
+    }
+
     auto *button = new QPushButton("Save and connect");
     auto *status = new QLabel("No /multi needed. "
                               "Add Kick with Ctrl+T.");
@@ -183,6 +298,11 @@ ChatterBoxPage::ChatterBoxPage()
         {
             config[key] = edit->text().trimmed();
         }
+        for (const auto &[key, widget] : styles)
+        {
+            config[key] = widget->text();
+        }
+        config["multichat"] = enabled->isChecked();
         QFile out(configPath());
         if (!out.open(QIODevice::WriteOnly))
         {
