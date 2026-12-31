@@ -179,6 +179,7 @@ input{width:100%;box-sizing:border-box;padding:8px;margin:4px 0 14px}button{padd
 <form method="post" action="/save">${Object.entries(FIELDS).map(([k, label]) =>
   `<label>${label}<input name="${k}" value="${esc(cfg[k])}"></label>`).join('')}<button>Save and connect</button></form>`;
 
+const titles = require('./titles')(require('path').join(require('path').dirname(FILE), 'accounts.json'));
 const HOSTS = ['127.0.0.1:8787', 'localhost:8787'];
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -186,6 +187,7 @@ http.createServer((req, res) => {
   // Only this computer's own setup page may talk to the bridge from a browser.
   if (!HOSTS.includes(req.headers.host) || (origin && origin !== 'http://' + req.headers.host))
     return res.writeHead(403).end();
+  if (titles(req, res, url)) return;
   if (process.env.CHATTERBOX_CONFIG && url.pathname !== '/') return res.writeHead(404).end();
   if (url.pathname === '/setup') return res.writeHead(200, { 'content-type': 'text/html' }).end(page());
   if (url.pathname === '/save' && req.method === 'POST') {

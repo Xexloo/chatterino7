@@ -13,6 +13,7 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QPixmap>
@@ -354,6 +355,11 @@ ChatterBoxPage::ChatterBoxPage()
                               "Add Kick with Ctrl+T.");
     status->setWordWrap(true);
     form->addRow(button);
+    auto *titles = new QPushButton("Stream title (Twitch, Kick, YouTube)");
+    QObject::connect(titles, &QPushButton::clicked, this, [] {
+        QDesktopServices::openUrl(QUrl("http://localhost:8787/titles"));
+    });
+    form->addRow(titles);
     form->addRow(status);
 
     QObject::connect(button, &QPushButton::clicked, this, [=] {
